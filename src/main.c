@@ -1,79 +1,73 @@
-/*
- * Copyright (c) 2016 Intel Corporation
- * Copyright (c) 2020 Nordic Semiconductor ASA
- *
- * SPDX-License-Identifier: Apache-2.0
- */
-
-/**
- * @file Sample app to demonstrate PWM.
- */
 
 #include <zephyr/kernel.h>
-#include <zephyr/sys/printk.h>
-#include <zephyr/device.h>
-#include <zephyr/drivers/pwm.h>
+#include <nrfx_pwm.h>
+#include <hal/nrf_gpio.h>
 
-static const struct pwm_dt_spec pwm_led0 = PWM_DT_SPEC_GET(DT_ALIAS(pwm_led0));
+#define COM_PIN      17 
+#define SEG_1_PIN    12  
+#define SEG_2_PIN    13  
+#define SEG_3_PIN    14  
+#define SEG_4_PIN    15  
 
-#define MIN_PERIOD PWM_SEC(1U) / 128U
-#define MAX_PERIOD PWM_SEC(1U)
+static nrfx_pwm_t pwm_instance = NRFX_PWM_INSTANCE(0);
+static nrf_pwm_values_common_t seq_values;
+static nrf_pwm_sequence_t const seq = {
+    .values.p_common = &seq_values,
+    .length          = 1,
+    .repeats         = 0,
+    .end_delay       = 0
+};
 
-int main(void)
-{
-	uint32_t max_period;
-	uint32_t period;
-	uint8_t dir = 0U;
-	int ret;
+void update_com_voltage(uint16_t duty_cycle) {
+    seq_values = duty_cycle;
+    nrfx_pwm_simple_playback(&pwm_instance, &seq, 1, NRFX_PWM_FLAG_LOOP);
+}
 
-	printk("PWM-based blinky\n");
+void set_all_segments(bool active) {
+    nrf_gpio_pin_write(SEG_1_PIN, active);
+    nrf_gpio_pin_write(SEG_2_PIN, active);
+    nrf_gpio_pin_write(SEG_3_PIN, active);
+    nrf_gpio_pin_write(SEG_4_PIN, active);
+}
 
-	if (!pwm_is_ready_dt(&pwm_led0)) {
-		printk("Error: PWM device %s is not ready\n",
-		       pwm_led0.dev->name);
-		return 0;
-	}
+void main(void) {
+    nrf_gpio_cfg_output(SEG_1_PIN);
+    nrf_gpio_cfg_output(SEG_2_PIN);
+    nrf_gpio_cfg_output(SEG_3_PIN);
+    nrf_gpio_cfg_output(SEG_4_PIN);
 
-	/*
-	 * In case the default MAX_PERIOD value cannot be set for
-	 * some PWM hardware, decrease its value until it can.
-	 *
-	 * Keep its value at least MIN_PERIOD * 4 to make sure
-	 * the sample changes frequency at least once.
-	 */
-	printk("Calibrating for channel %d...\n", pwm_led0.channel);
-	max_period = MAX_PERIOD;
-	while (pwm_set_dt(&pwm_led0, max_period, max_period / 2U)) {
-		max_period /= 2U;
-		if (max_period < (4U * MIN_PERIOD)) {
-			printk("Error: PWM device "
-			       "does not support a period at least %lu\n",
-			       4U * MIN_PERIOD);
-			return 0;
-		}
-	}
+    nrfx_pwm_config_t config = NRFX_PWM_DEFAULT_CONFIG(COM_PIN, 
+                                                      NRF_PWM_PIN_NOT_CONNECTED, 
+                                                      NRF_PWM_PIN_NOT_CONNECTED, 
+                                                      NRF_PWM_PIN_NOT_CONNECTED);
+    config.top_value = 1000; 
+    config.base_clock = NRF_PWM_CLK_1MHz;
+    nrfx_pwm_init(&pwm_instance, &config, NULL, NULL);
 
-	printk("Done calibrating; maximum/minimum periods %u/%lu nsec\n",
-	       max_period, MIN_PERIOD);
+    while (1) {
+        // STEP 1: Hard Pulse (0V COM, 3.3V SEG) for 400ms to drive color deep
+        update_com_voltage(0); 
+        set_all_segments(true);
+        k_msleep(600);
 
-	period = max_period;
-	while (1) {
-		ret = pwm_set_dt(&pwm_led0, period, period / 2U);
-		if (ret) {
-			printk("Error %d: failed to set pulse width\n", ret);
-			return 0;
-		}
+        // STEP 2: Hold (Slightly higher COM to reduce stress) for 1600ms
+        update_com_voltage(200); 
+        k_msleep(2000);
 
-		period = dir ? (period * 2U) : (period / 2U);
-		if (period > max_period) {
-			period = max_period / 2U;
-			dir = 0U;
-		} else if (period < MIN_PERIOD) {
-			period = MIN_PERIOD * 2U;
-			dir = 1U;
-		}
+        /* --- ACTION: CLEAR (Bleach) --- */
+        // STEP 1: Hard Reverse Pulse (3.3V COM, 0V SEG) for 400ms to pull ions back
+        update_com_voltage(1000); 
+        set_all_segments(false);
+        k_msleep(400);
 
-		k_sleep(K_SECONDS(4U));
-	}
-	return 0;
+        // STEP 2: Soft Clear (1.5V COM, 0V SEG) for 1600ms to finish bleaching
+        update_com_voltage(454); 
+        k_msleep(1600);
+
+        /* --- ACTION: OFF (Neutral/Short) --- */
+        // Short both sides to 0V to drain residual charge and stabilize color
+        update_com_voltage(0); 
+        set_all_segments(false);
+        k_msleep(1000);
+    }
 }
